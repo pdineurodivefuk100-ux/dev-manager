@@ -46,9 +46,27 @@ python main.py <path> --model gemma4:12b   # モデル指定
 python main.py <path> --out report.md      # 出力先指定
 python main.py <path> --skip-llm           # 機械解析のみ（数秒で完了）
 python main.py <path> --max-files 50       # 解析ファイル数上限
+python main.py <path> --deep 3             # 行数上位3ファイルを全文LLM解析（+約2〜5分/ファイル）
+python main.py <path> --issues             # GitHub Issueドラフトを生成（登録はしない）
 ```
 
 レポートは `reports/<プロジェクト名>_<日時>.md` に保存されます。対象プロジェクトには一切書き込みません（読み取り専用）。
+
+### コミットメッセージ提案
+
+```powershell
+python commitmsg.py <リポジトリパス>
+```
+
+staged（なければ unstaged）の diff を読み、Conventional Commits 形式のメッセージを提案します。コミット自体は行いません。
+
+### レポートビューア（Streamlit）
+
+```powershell
+streamlit run viewer.py   # 要: pip install streamlit
+```
+
+プロジェクト別にレポートを閲覧でき、前回実行との差分（TODO・テスト未対応数など）と推移チャートを表示します。履歴は各レポートと一緒に保存される統計JSON（サイドカー）から読み込みます。
 
 ## 構成
 
@@ -61,7 +79,9 @@ python main.py <path> --max-files 50       # 解析ファイル数上限
 | `detect.py` | 機械検出（TODO・スタブ・テスト対応表） |
 | `llm_client.py` | Ollama呼び出し（JSON Schema・フォールバック付き） |
 | `schemas.py` | 構造化出力のJSON Schema定義 |
-| `report.py` | Markdownレポート組み立て |
+| `report.py` | Markdownレポート・Issueドラフト・統計JSON組み立て |
+| `commitmsg.py` | git diff からコミットメッセージ提案 |
+| `viewer.py` | Streamlitレポートビューア（履歴比較） |
 
 ## 対応言語
 
@@ -70,8 +90,11 @@ python main.py <path> --max-files 50       # 解析ファイル数上限
 
 言語はファイル数の多い方が自動選択されます。
 
-## ロードマップ（v2候補）
+## ロードマップ
 
-- `--deep`: 重要ファイルの全文読み込み解析
-- Streamlitレポートビューア・履歴比較
-- GitHub Issue / コミットメッセージ生成
+- ~~Kotlin/Android対応~~ ✅ v2
+- ~~`--deep` 全文読み込み解析~~ ✅ v3
+- ~~GitHub Issueドラフト / コミットメッセージ生成~~ ✅ v3
+- ~~Streamlitビューア・履歴比較~~ ✅ v3
+- Obsidian Vault への出力オプション
+- Claude API ハイブリッド（高精度モード）

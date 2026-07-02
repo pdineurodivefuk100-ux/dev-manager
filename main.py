@@ -18,12 +18,13 @@ import llm_client
 from detect import Findings, run_detectors
 from digest import FileDigest, digest_project
 from kotlin_digest import digest_kotlin_project
-from report import build_report, save_report
+from report import build_issue_drafts, build_report, save_report, save_stats
 from scanner import ProjectFiles, scan
-from schemas import OVERVIEW_SCHEMA, PRIORITY_SCHEMA, SUGGESTION_SCHEMA
+from schemas import DEEP_SCHEMA, OVERVIEW_SCHEMA, PRIORITY_SCHEMA, SUGGESTION_SCHEMA
 
 TOOL_DIR = Path(__file__).resolve().parent
-MAX_DIGEST_CHARS = 16000  # keep the prompt within the model context (num_ctx=8192)
+MAX_DIGEST_CHARS = 16000  # keep the prompt within the model context (num_ctx=16384)
+DEEP_FILE_CHARS = 8000  # per-file budget for --deep full-text analysis
 
 LANG_LABEL = {"python": "Python", "kotlin": "Kotlin"}
 
@@ -145,6 +146,53 @@ def run_llm_phase(digest_text: str, findings: Findings, model: str, language: st
     return overview, priorities, suggestions, models_used
 
 
+def run_deep_phase(files: ProjectFiles, digests: list[FileDigest], model: str, language: str, count: int, log=print):
+    """Full-text LLM analysis of the largest non-test source files, one call each."""
+    system_prompt = SYSTEM_PROMPT_TMPL.format(lang=LANG_LABEL.get(language, language))
+    test_rel = {str(p.relative_to(files.root)).replace("\\", "/") for p in files.test_files}
+    candidates = sorted(
+        (d for d in digests if not d.parse_error and d.rel_path not in test_rel),
+        key=lambda d: d.total_lines, reverse=True,
+    )[:count]
+
+    results: list[tuple[str, dict]] = []
+    models_used: list[str] = []
+    for i, d in enumerate(candidates, 1):
+        log(f"  [deep {i}/{len(candidates)}] {d.rel_path} を全文解析中...")
+        source = (files.root / d.rel_path).read_text(encoding="utf-8", errors="replace")
+        truncated = len(source) > DEEP_FILE_CHARS
+        if truncated:
+            source = source[:DEEP_FILE_CHARS] + "\n...(以下省略)"
+        note = "このファイルは長いため途中までしか見えていません。見えない部分を欠陥として指摘しないでください。" if truncated else ""
+        try:
+            res, used = llm_client.chat_json(
+                system_prompt,
+                "次のソースファイルを読んで、要約と所見（バグの可能性・品質・改善点）を出してください。"
+                f"linenoは該当行番号を入れてください。{note}\n\nFILE: {d.rel_path}\n```\n{source}\n```",
+                DEEP_SCHEMA, model=model, log=log,
+            )
+            results.append((d.rel_path, res))
+            models_used.append(used)
+        except llm_client.LlmError as e:
+            log(f"  {d.rel_path} の解析に失敗: {e}")
+    return results, models_used
+
+
+def detect_repo_slug(root: Path) -> str:
+    """Return 'owner/repo' from the project's git remote, or '' when unavailable."""
+    import re
+    import subprocess
+    try:
+        url = subprocess.run(
+            ["git", "-C", str(root), "remote", "get-url", "origin"],
+            capture_output=True, text=True, timeout=10,
+        ).stdout.strip()
+    except OSError:
+        return ""
+    m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$", url)
+    return m.group(1) if m else ""
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -155,6 +203,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=None, help="レポート出力先 (既定: reports/<名前>_<日時>.md)")
     parser.add_argument("--skip-llm", action="store_true", help="LLMを使わず機械解析のみ")
     parser.add_argument("--max-files", type=int, default=200, help="解析するソースファイル数の上限")
+    parser.add_argument("--deep", type=int, default=0, metavar="N", help="行数上位N個の非テストファイルを全文LLM解析（1ファイル約2〜5分追加）")
+    parser.add_argument("--issues", action="store_true", help="優先度付け結果からGitHub Issueドラフトを生成（作成はしない）")
     args = parser.parse_args(argv)
 
     root = Path(args.project)
@@ -182,6 +232,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  TODO {len(findings.todos)}件 / スタブ {len(findings.stubs)}件 / テスト未対応 {len(findings.untested)}件")
 
     overview = priorities = suggestions = None
+    deep_results: list[tuple[str, dict]] = []
     models_used: list[str] = []
     if args.skip_llm:
         print("[3/4] LLM解析をスキップ (--skip-llm)")
@@ -191,12 +242,27 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[3/4] ローカルLLM解析 (モデル: {args.model}、最大3回呼び出し)...")
         digest_text = build_digest_text(files, digests, findings)
         overview, priorities, suggestions, models_used = run_llm_phase(digest_text, findings, args.model, files.language)
+        if args.deep > 0:
+            print(f"[3/4+] 詳細解析 (--deep {args.deep})...")
+            deep_results, deep_models = run_deep_phase(files, digests, args.model, files.language, args.deep)
+            models_used += deep_models
 
     print("[4/4] レポート生成...")
-    text = build_report(files, digests, findings, overview, priorities, suggestions, models_used)
+    text = build_report(files, digests, findings, overview, priorities, suggestions, models_used, deep_results)
     out_path = save_report(text, files, TOOL_DIR / "reports", args.out)
+    save_stats(files, digests, findings, models_used, out_path)
+    print(f"レポート: {out_path}")
 
-    print(f"完了 ({time.time() - start:.0f}秒): {out_path}")
+    if args.issues:
+        drafts = build_issue_drafts(files.root.name, priorities, suggestions, detect_repo_slug(files.root))
+        if drafts:
+            issues_path = out_path.with_name(out_path.stem + "_issues.md")
+            issues_path.write_text(drafts, encoding="utf-8")
+            print(f"Issueドラフト: {issues_path}（作成はしていません。中身を確認して gh コマンドで登録してください）")
+        else:
+            print("Issueドラフト: 対象なし（LLMの優先度付け・バグ候補が空）")
+
+    print(f"完了 ({time.time() - start:.0f}秒)")
     return 0
 
 

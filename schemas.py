@@ -45,6 +45,36 @@ PRIORITY_SCHEMA = {
     "required": ["items"],
 }
 
+DEEP_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "file_summary": {"type": "string", "description": "このファイルの役割と実装の3文以内の日本語要約"},
+        "findings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "lineno": {"type": "integer"},
+                    "kind": {"type": "string", "enum": ["bug", "quality", "improvement"]},
+                    "description": {"type": "string", "description": "所見(日本語・根拠が薄ければ控えめに)"},
+                },
+                "required": ["lineno", "kind", "description"],
+            },
+        },
+    },
+    "required": ["file_summary", "findings"],
+}
+
+COMMIT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "type": {"type": "string", "enum": ["feat", "fix", "docs", "refactor", "test", "chore", "perf"]},
+        "subject": {"type": "string", "description": "変更内容の要約(日本語・50字以内・句点なし)"},
+        "body": {"type": "string", "description": "変更の詳細(日本語・箇条書き可・不要なら空文字)"},
+    },
+    "required": ["type", "subject", "body"],
+}
+
 SUGGESTION_SCHEMA = {
     "type": "object",
     "properties": {
