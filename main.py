@@ -91,6 +91,8 @@ def run_llm_phase(digest_text: str, findings: Findings, model: str, log=print):
                 SYSTEM_PROMPT,
                 "ダイジェスト内の TODO_COMMENTS / STUB_FUNCTIONS / UNTESTED_PUBLIC_UNITS から"
                 "重要なものを最大10件選び、優先度(high/medium/low)を付けてください。"
+                "titleには「関数名＋やるべきこと」を表す短い日本語を書いてください"
+                "（例:「generateのエラー処理をテストする」）。titleにhigh/medium/low等の優先度を書いてはいけません。"
                 f"locationには「ファイルパス:行番号」を入れてください。\n\n{digest_text}",
                 PRIORITY_SCHEMA, model=model, log=log,
             )

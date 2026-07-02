@@ -32,7 +32,7 @@ PRIORITY_SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "title": {"type": "string", "description": "対応すべき項目(日本語)"},
+                    "title": {"type": "string", "description": "対応すべき内容の短い日本語(優先度の語は書かない。例:「generateのエラー処理をテストする」)"},
                     "kind": {"type": "string", "enum": ["todo", "stub", "test_gap"]},
                     "location": {"type": "string", "description": "ファイルパス:行番号"},
                     "priority": {"type": "string", "enum": ["high", "medium", "low"]},
