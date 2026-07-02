@@ -1,0 +1,70 @@
+# 🩺 dev-manager
+
+ローカルLLM（Ollama）でPythonプロジェクトを解析し、開発マネージャー視点のMarkdownレポートを生成するCLIツール。
+
+**クラウドAPI不要・無料・無制限。** コードは外部に送信されません。
+
+## 何をするか
+
+プロジェクトフォルダを指定すると、1本のレポート（Markdown）を生成します：
+
+- 📋 **プロジェクト概要** — 目的・主要コンポーネントの要約
+- 🚧 **未完成の検出** — TODO/FIXMEコメント、`pass`/`NotImplementedError` だけのスタブ関数
+- 🧪 **テスト不足の検出** — テストから参照されていない公開関数・クラス
+- 💡 **バグ候補・品質所見・次機能の提案** — LLMによる「候補」（断定しない設計）
+- 📁 **ファイル別サマリー** — 行数・関数数・docstring
+
+## 設計のポイント
+
+**「コードを読むのは機械、判断するのはLLM」** の役割分担で、小型ローカルLLMでも実用になるよう設計しています。
+
+```
+scan → ast解析 → 機械検出（決定的） → LLM呼び出しは3回だけ → Markdownレポート
+```
+
+1. `ast` モジュールで全ファイルを構造解析し、コンパクトなダイジェストに圧縮
+2. TODO・スタブ・テスト対応は正規表現とASTで**決定的に**検出（LLMに数えさせない）
+3. LLMは「概要」「優先度付け」「提案」の3回だけ呼ぶ（1プロジェクト約3〜5分）
+4. Ollamaの `format` にJSON Schemaを渡し、構造化出力を強制（パース失敗ゼロ）
+
+## 必要環境
+
+- Python 3.10+（外部ライブラリ不要・標準ライブラリのみ）
+- [Ollama](https://ollama.com/)（`http://127.0.0.1:11434`）
+- モデル: `qwen3.6:35b-a3b`（既定）/ `gemma4:12b`（自動フォールバック）
+
+## 使い方
+
+```powershell
+python main.py <プロジェクトパス>
+
+# 例
+python main.py C:\path\to\my-project
+
+# オプション
+python main.py <path> --model gemma4:12b   # モデル指定
+python main.py <path> --out report.md      # 出力先指定
+python main.py <path> --skip-llm           # 機械解析のみ（数秒で完了）
+python main.py <path> --max-files 50       # 解析ファイル数上限
+```
+
+レポートは `reports/<プロジェクト名>_<日時>.md` に保存されます。対象プロジェクトには一切書き込みません（読み取り専用）。
+
+## 構成
+
+| ファイル | 役割 |
+|---|---|
+| `main.py` | CLIエントリ・パイプライン統括 |
+| `scanner.py` | ファイル走査（venv/build等を除外） |
+| `digest.py` | AST構造解析（関数・クラス・docstring・スタブ） |
+| `detect.py` | 機械検出（TODO・スタブ・テスト対応表） |
+| `llm_client.py` | Ollama呼び出し（JSON Schema・フォールバック付き） |
+| `schemas.py` | 構造化出力のJSON Schema定義 |
+| `report.py` | Markdownレポート組み立て |
+
+## ロードマップ（v2候補）
+
+- Kotlin/Android対応（言語判定層は実装済み）
+- `--deep`: 重要ファイルの全文読み込み解析
+- Streamlitレポートビューア・履歴比較
+- GitHub Issue / コミットメッセージ生成
