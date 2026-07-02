@@ -46,12 +46,19 @@ class Findings:
     has_tests: bool = False
 
 
+def _safe_read(path: Path) -> str:
+    """Files can vanish or be locked mid-scan (OneDrive placeholders, AV locks) — skip, don't crash."""
+    try:
+        return path.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return ""
+
+
 def find_todos(files: ProjectFiles) -> list[TodoItem]:
     items: list[TodoItem] = []
     for path in files.code_files:
         rel = str(path.relative_to(files.root)).replace("\\", "/")
-        text = path.read_text(encoding="utf-8", errors="replace")
-        for i, line in enumerate(text.splitlines(), start=1):
+        for i, line in enumerate(_safe_read(path).splitlines(), start=1):
             m = TODO_RE.search(line)
             if m:
                 items.append(TodoItem(rel, i, m.group(1).upper(), m.group(2).strip()[:120]))
@@ -87,12 +94,15 @@ def _public_units(digests: list[FileDigest], test_rel_paths: set[str]):
 def find_test_gaps(digests: list[FileDigest], files: ProjectFiles) -> tuple[list[TestGap], int, bool]:
     """Heuristic: a unit counts as tested if its name appears in any test file."""
     test_rel = {str(p.relative_to(files.root)).replace("\\", "/") for p in files.test_files}
-    test_source = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in files.test_files)
+    # one identifier-set pass instead of one regex scan per unit (O(units × source) otherwise)
+    test_identifiers: set[str] = set()
+    for p in files.test_files:
+        test_identifiers.update(re.findall(r"\w+", _safe_read(p)))
 
     gaps: list[TestGap] = []
     tested = 0
     for rel_path, qualname, lineno in _public_units(digests, test_rel):
-        if re.search(rf"\b{re.escape(qualname)}\b", test_source):
+        if qualname in test_identifiers:
             tested += 1
         else:
             gaps.append(TestGap(rel_path, qualname, lineno))

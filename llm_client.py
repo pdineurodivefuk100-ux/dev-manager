@@ -32,8 +32,13 @@ def _post(payload: dict) -> dict:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=TIMEOUT_SEC) as res:
-        return json.loads(res.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT_SEC) as res:
+            return json.loads(res.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        # surface Ollama's error body (e.g. "model 'x' not found") instead of a bare status line
+        body = e.read().decode("utf-8", "replace")[:300]
+        raise LlmError(f"HTTP {e.code}: {body}") from e
 
 
 def _chat_once(model: str, system: str, user: str, schema: dict) -> dict:

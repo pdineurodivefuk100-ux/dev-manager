@@ -17,18 +17,26 @@ PRIORITY_MARK = {"high": "🔴 高", "medium": "🟡 中", "low": "🟢 低"}
 KIND_LABEL = {"todo": "TODO", "stub": "未実装スタブ", "test_gap": "テスト不足"}
 
 
+def _md(text, cell: bool = False) -> str:
+    """LLM出力やコード由来テキストがMarkdown表を壊したりHTMLとして描画されないよう無害化する。"""
+    s = str(text).replace("<", "&lt;")
+    if cell:
+        s = s.replace("|", "\\|").replace("\n", " ")
+    return s
+
+
 def _section_overview(overview: dict | None) -> list[str]:
     lines = ["## 📋 プロジェクト概要", ""]
     if not overview:
         lines.append("（LLM解析なし）")
         return lines
-    lines.append(overview.get("summary", ""))
+    lines.append(_md(overview.get("summary", "")))
     lines.append("")
-    lines.append(f"**目的**: {overview.get('purpose', '')}")
+    lines.append(f"**目的**: {_md(overview.get('purpose', ''))}")
     comps = overview.get("main_components") or []
     if comps:
         lines += ["", "| コンポーネント | 役割 |", "|---|---|"]
-        lines += [f"| `{c.get('name', '')}` | {c.get('role', '')} |" for c in comps]
+        lines += [f"| `{_md(c.get('name', ''), cell=True)}` | {_md(c.get('role', ''), cell=True)} |" for c in comps]
     return lines
 
 
@@ -52,12 +60,13 @@ def _section_findings(findings: Findings, priorities: dict | None) -> list[str]:
             lines.append(
                 f"| {PRIORITY_MARK.get(it.get('priority'), it.get('priority', ''))} "
                 f"| {KIND_LABEL.get(it.get('kind'), it.get('kind', ''))} "
-                f"| {it.get('title', '')} | `{it.get('location', '')}` | {it.get('reason', '')} |"
+                f"| {_md(it.get('title', ''), cell=True)} | `{_md(it.get('location', ''), cell=True)}` "
+                f"| {_md(it.get('reason', ''), cell=True)} |"
             )
 
     if findings.todos:
         lines += ["", "<details><summary>TODOコメント一覧（機械検出）</summary>", ""]
-        lines += [f"- `{t.rel_path}:{t.lineno}` **{t.tag}** {t.text}" for t in findings.todos]
+        lines += [f"- `{t.rel_path}:{t.lineno}` **{t.tag}** {_md(t.text, cell=True)}" for t in findings.todos]
         lines += ["", "</details>"]
     if findings.stubs:
         lines += ["", "<details><summary>未実装スタブ一覧（機械検出）</summary>", ""]
@@ -80,15 +89,15 @@ def _section_suggestions(suggestions: dict | None) -> list[str]:
     bugs = suggestions.get("bug_candidates") or []
     if bugs:
         lines += ["", "### 🐛 バグ候補"]
-        lines += [f"- `{b.get('location', '')}` — {b.get('description', '')}" for b in bugs]
+        lines += [f"- `{_md(b.get('location', ''), cell=True)}` — {_md(b.get('description', ''))}" for b in bugs]
     notes = suggestions.get("quality_notes") or []
     if notes:
         lines += ["", "### 🧹 コード品質の所見"]
-        lines += [f"- {n}" for n in notes]
+        lines += [f"- {_md(n)}" for n in notes]
     feats = suggestions.get("next_features") or []
     if feats:
         lines += ["", "### 🚀 次に実装すべき機能の候補"]
-        lines += [f"- **{f.get('title', '')}** — {f.get('reason', '')}" for f in feats]
+        lines += [f"- **{_md(f.get('title', ''))}** — {_md(f.get('reason', ''))}" for f in feats]
     return lines
 
 
@@ -99,12 +108,12 @@ def _section_deep(deep_results: list[tuple[str, dict]]) -> list[str]:
     lines = ["## 🔬 詳細解析（--deep・全文読み込み）", ""]
     lines.append("> ⚠️ 行数上位ファイルの全文をLLMが読んだ所見です。候補として扱ってください。")
     for rel_path, res in deep_results:
-        lines += ["", f"### `{rel_path}`", "", res.get("file_summary", "")]
+        lines += ["", f"### `{rel_path}`", "", _md(res.get("file_summary", ""))]
         findings = res.get("findings") or []
         if findings:
             lines.append("")
             lines += [
-                f"- {DEEP_KIND.get(f.get('kind'), f.get('kind', ''))} `L{f.get('lineno', '?')}` — {f.get('description', '')}"
+                f"- {DEEP_KIND.get(f.get('kind'), f.get('kind', ''))} `L{f.get('lineno', '?')}` — {_md(f.get('description', ''))}"
                 for f in findings
             ]
     return lines
@@ -115,7 +124,7 @@ def _section_files(digests: list[FileDigest]) -> list[str]:
     for d in digests:
         n_funcs = len(d.functions) + sum(len(c.methods) for c in d.classes)
         note = d.parse_error or d.module_doc
-        lines.append(f"| `{d.rel_path}` | {d.total_lines} | {n_funcs} | {len(d.classes)} | {note} |")
+        lines.append(f"| `{d.rel_path}` | {d.total_lines} | {n_funcs} | {len(d.classes)} | {_md(note, cell=True)} |")
     return lines
 
 
@@ -159,8 +168,12 @@ def build_report(
 
 def save_report(text: str, files: ProjectFiles, out_dir: Path, out_path: Path | None = None) -> Path:
     if out_path is None:
-        stamp = datetime.now().strftime("%Y%m%d-%H%M")
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         out_path = out_dir / f"{files.root.name}_{stamp}.md"
+        n = 1
+        while out_path.exists():  # never overwrite a previous run silently
+            out_path = out_dir / f"{files.root.name}_{stamp}_{n}.md"
+            n += 1
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(text, encoding="utf-8")
     return out_path
@@ -237,7 +250,8 @@ def build_issue_drafts(project_name: str, priorities: dict | None,
     for i, (title, body, labels) in enumerate(entries, 1):
         lines += ["", "---", "", f"## Issue案 {i}: {title}", "", f"ラベル案: {', '.join('`' + l + '`' for l in labels)}", "", body, ""]
         if repo_slug:
-            safe_title = title.replace('"', "'")
+            # PowerShell double-quoted string: neutralise " ` $ so the example is paste-safe
+            safe_title = title.replace('"', "'").replace("`", "'").replace("$", "`$")
             lines += ["```powershell", f'gh issue create --repo {repo_slug} --title "{safe_title}" --body "<上の本文を貼る>"', "```"]
     if not repo_slug:
         lines += ["", "（対象プロジェクトにGitHubリモートが見つからなかったため、ghコマンド例は省略）"]

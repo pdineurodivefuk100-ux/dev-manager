@@ -25,18 +25,40 @@ SYSTEM_PROMPT = (
 )
 
 
+class GitError(RuntimeError):
+    pass
+
+
+def _git(root: Path, *args: str) -> str:
+    """Run git and return stdout; surface real git failures instead of an empty string."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+        )
+    except FileNotFoundError as e:
+        raise GitError("git コマンドが見つかりません（PATHを確認してください）") from e
+    except (subprocess.SubprocessError, OSError) as e:
+        raise GitError(f"git 実行に失敗: {e}") from e
+    if result.returncode != 0:
+        raise GitError(f"git {' '.join(args)} が失敗 (exit {result.returncode}): {result.stderr.strip()}")
+    return result.stdout
+
+
+def is_git_repo(root: Path) -> bool:
+    """Works from subdirectories too — unlike checking for root/.git directly."""
+    try:
+        return _git(root, "rev-parse", "--is-inside-work-tree").strip() == "true"
+    except GitError:
+        return False
+
+
 def get_diff(root: Path) -> tuple[str, str]:
     """Return (diff_text, scope) where scope is 'staged' or 'unstaged'."""
-    def run(*extra: str) -> str:
-        return subprocess.run(
-            ["git", "-C", str(root), "diff", *extra],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
-        ).stdout
-
-    staged = run("--staged")
+    staged = _git(root, "diff", "--staged")
     if staged.strip():
         return staged, "staged"
-    return run(), "unstaged"
+    return _git(root, "diff"), "unstaged"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -48,20 +70,23 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     root = Path(args.project)
-    if not (root / ".git").exists():
-        print(f"エラー: gitリポジトリではありません: {root}", file=sys.stderr)
+    if not root.is_dir():
+        print(f"エラー: ディレクトリが見つかりません: {root}", file=sys.stderr)
         return 1
-
-    diff, scope = get_diff(root)
-    if not diff.strip():
-        print("変更がありません（staged/unstagedとも差分なし）。")
-        return 0
-    if len(diff) > MAX_DIFF_CHARS:
-        stat = subprocess.run(
-            ["git", "-C", str(root), "diff", "--stat"] + (["--staged"] if scope == "staged" else []),
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
-        ).stdout
-        diff = f"(差分が大きいため先頭のみ)\n--stat:\n{stat}\n\n{diff[:MAX_DIFF_CHARS]}\n...(以下省略)"
+    try:
+        if not is_git_repo(root):
+            print(f"エラー: gitリポジトリではありません: {root}", file=sys.stderr)
+            return 1
+        diff, scope = get_diff(root)
+        if not diff.strip():
+            print("変更がありません（staged/unstagedとも差分なし）。")
+            return 0
+        if len(diff) > MAX_DIFF_CHARS:
+            stat = _git(root, "diff", "--stat", *(["--staged"] if scope == "staged" else []))
+            diff = f"(差分が大きいため先頭のみ)\n--stat:\n{stat}\n\n{diff[:MAX_DIFF_CHARS]}\n...(以下省略)"
+    except GitError as e:
+        print(f"エラー: {e}", file=sys.stderr)
+        return 1
 
     if not llm_client.check_server():
         print("エラー: Ollamaに接続できません (http://127.0.0.1:11434)。", file=sys.stderr)

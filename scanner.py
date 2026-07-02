@@ -65,7 +65,12 @@ def scan(root: Path, max_files: int = 200) -> ProjectFiles:
             if lang is None:
                 continue
             path = Path(dirpath) / name
-            if path.stat().st_size > MAX_FILE_BYTES:
+            try:
+                size = path.stat().st_size
+            except OSError as e:
+                too_large.append(f"{path.relative_to(root)} (stat失敗: {e.__class__.__name__})")
+                continue
+            if size > MAX_FILE_BYTES:
                 too_large.append(f"{path.relative_to(root)} (too large)")
                 continue
             candidates[lang].append(path)

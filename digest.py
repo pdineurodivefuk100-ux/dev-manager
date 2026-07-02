@@ -66,7 +66,11 @@ def _is_stub_body(body: list[ast.stmt]) -> bool:
 
 def _function_info(node: ast.FunctionDef | ast.AsyncFunctionDef, source_lines: int) -> FunctionInfo:
     end = getattr(node, "end_lineno", node.lineno) or node.lineno
-    args = [a.arg for a in node.args.args + node.args.kwonlyargs]
+    args = [a.arg for a in node.args.posonlyargs + node.args.args + node.args.kwonlyargs]
+    if node.args.vararg:
+        args.append("*" + node.args.vararg.arg)
+    if node.args.kwarg:
+        args.append("**" + node.args.kwarg.arg)
     return FunctionInfo(
         name=node.name,
         lineno=node.lineno,
@@ -81,7 +85,8 @@ def _function_info(node: ast.FunctionDef | ast.AsyncFunctionDef, source_lines: i
 def digest_file(path: Path, root: Path) -> FileDigest:
     rel = str(path.relative_to(root)).replace("\\", "/")
     try:
-        source = path.read_text(encoding="utf-8", errors="replace")
+        # utf-8-sig: strip a BOM if present — ast.parse rejects a leading U+FEFF
+        source = path.read_text(encoding="utf-8-sig", errors="replace")
     except OSError as e:
         return FileDigest(rel_path=rel, total_lines=0, module_doc="", parse_error=str(e))
 

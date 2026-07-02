@@ -16,21 +16,50 @@ from digest import ClassInfo, FileDigest, FunctionInfo
 MODIFIERS = (
     r"(?:(?:public|private|internal|protected|override|open|final|abstract|"
     r"suspend|inline|noinline|operator|infix|external|tailrec|actual|expect|"
-    r"data|sealed|enum|annotation|inner|companion|lateinit)\s+)*"
+    r"data|sealed|enum|annotation|inner|companion|lateinit|value|fun)\s+)*"
 )
 CLASS_RE = re.compile(rf"^(\s*){MODIFIERS}(?:class|object|interface)\s+(\w+)")
 FUN_RE = re.compile(rf"^(\s*){MODIFIERS}fun\s+(?:<[^>]*>\s+)?(?:[\w?.<>]+\.)?(\w+)\s*\(")
 IMPORT_RE = re.compile(r"^import\s+([\w.]+)")
-ARGS_RE = re.compile(r"\(([^)]*)\)")
 STUB_LOOKAHEAD = 3  # lines searched for TODO(...) after a fun declaration
 
 
-def _parse_args(line: str) -> list[str]:
-    m = ARGS_RE.search(line)
-    if not m or not m.group(1).strip():
+SIGNATURE_LOOKAHEAD = 10  # lines collected to find the closing paren of a multi-line signature
+
+
+def _signature_text(lines: list[str], index: int) -> str:
+    """Join declaration lines until the parameter parens balance (multi-line signatures)."""
+    parts: list[str] = []
+    depth = 0
+    opened = False
+    for line in lines[index:index + SIGNATURE_LOOKAHEAD]:
+        parts.append(line)
+        depth += line.count("(") - line.count(")")
+        opened = opened or "(" in line
+        if opened and depth <= 0:
+            break
+    return " ".join(parts)
+
+
+def _parse_args(signature: str) -> list[str]:
+    start = signature.find("(")
+    if start == -1:
+        return []
+    depth = 0
+    end = -1
+    for i, ch in enumerate(signature[start:], start):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                end = i
+                break
+    inner = signature[start + 1:end] if end != -1 else signature[start + 1:]
+    if not inner.strip():
         return []
     names = []
-    for part in m.group(1).split(","):
+    for part in inner.split(","):
         name = part.split(":")[0].strip().split(" ")[-1]
         if name and name.isidentifier():
             names.append(name)
@@ -41,7 +70,16 @@ def _has_kdoc(lines: list[str], index: int) -> bool:
     i = index - 1
     while i >= 0 and lines[i].strip().startswith("@"):  # skip annotations
         i -= 1
-    return i >= 0 and lines[i].strip().endswith("*/")
+    if i < 0 or not lines[i].strip().endswith("*/"):
+        return False
+    # the block must open with /** (a plain /* comment is not KDoc)
+    for j in range(i, max(i - 20, -1), -1):
+        stripped = lines[j].strip()
+        if stripped.startswith("/**"):
+            return True
+        if stripped.startswith("/*"):
+            return False
+    return False
 
 
 def _is_stub(lines: list[str], index: int) -> bool:
@@ -60,16 +98,21 @@ def _body_lines(lines: list[str], index: int, indent: int) -> int:
 def digest_kotlin_file(path: Path, root: Path) -> FileDigest:
     rel = str(path.relative_to(root)).replace("\\", "/")
     try:
-        source = path.read_text(encoding="utf-8", errors="replace")
+        source = path.read_text(encoding="utf-8-sig", errors="replace")
     except OSError as e:
         return FileDigest(rel_path=rel, total_lines=0, module_doc="", parse_error=str(e))
 
     lines = source.splitlines()
     result = FileDigest(rel_path=rel, total_lines=len(lines), module_doc="")
 
-    kdoc = re.search(r"/\*\*\s*\n?\s*\*?\s*([^\n*].*)", source)
+    # module doc: only a KDoc placed before the first declaration counts
+    first_decl = next(
+        (i for i, l in enumerate(lines) if CLASS_RE.match(l) or FUN_RE.match(l)),
+        len(lines),
+    )
+    kdoc = re.search(r"/\*\*\s*\n?\s*\*?\s*([^\n*].*)", "\n".join(lines[:first_decl]))
     if kdoc:
-        result.module_doc = kdoc.group(1).strip()[:80]
+        result.module_doc = kdoc.group(1).split("*/")[0].strip()[:80]
 
     class_stack: list[tuple[int, ClassInfo]] = []  # (indent, class)
     for i, line in enumerate(lines):
@@ -97,7 +140,7 @@ def digest_kotlin_file(path: Path, root: Path) -> FileDigest:
             fn = FunctionInfo(
                 name=m_fun.group(2),
                 lineno=i + 1,
-                args=_parse_args(line),
+                args=_parse_args(_signature_text(lines, i)),
                 has_docstring=_has_kdoc(lines, i),
                 body_lines=_body_lines(lines, i, indent),
                 is_stub=_is_stub(lines, i),

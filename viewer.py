@@ -24,10 +24,13 @@ def load_runs() -> list[dict]:
     for path in sorted(REPORTS_DIR.glob("*.json")):
         try:
             stats = json.loads(path.read_text(encoding="utf-8"))
-            stats["_stats_path"] = str(path)
-            runs.append(stats)
         except (json.JSONDecodeError, OSError):
             continue
+        # a truncated/legacy JSON must not crash the whole viewer
+        if not isinstance(stats, dict) or "project" not in stats or "generated_at" not in stats:
+            continue
+        stats["_stats_path"] = str(path)
+        runs.append(stats)
     return runs
 
 
@@ -53,8 +56,12 @@ project = st.sidebar.selectbox("プロジェクト", projects)
 
 history = sorted((r for r in runs if r["project"] == project), key=lambda r: r["generated_at"])
 labels = [r["generated_at"] for r in history]
-selected_label = st.sidebar.selectbox("実行日時", list(reversed(labels)))
-idx = labels.index(selected_label)
+# select by index, not label — duplicate timestamps would always resolve to the oldest run
+idx = st.sidebar.selectbox(
+    "実行日時",
+    options=list(range(len(history) - 1, -1, -1)),
+    format_func=lambda i: f"{history[i]['generated_at']}（{history[i].get('report_file', '?')}）",
+)
 current = history[idx]
 previous = history[idx - 1] if idx > 0 else None
 

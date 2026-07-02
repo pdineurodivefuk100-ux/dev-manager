@@ -61,15 +61,18 @@ def _files_block(digests: list[FileDigest], detailed: bool) -> str:
 
 def _findings_block(findings: Findings) -> str:
     lines: list[str] = []
-    if findings.todos:
-        lines.append("TODO_COMMENTS:")
-        lines += [f"  {t.rel_path}:{t.lineno} {t.tag}: {t.text}" for t in findings.todos[:80]]
-    if findings.stubs:
-        lines.append("STUB_FUNCTIONS:")
-        lines += [f"  {s.rel_path}:{s.lineno} {s.qualname}" for s in findings.stubs[:80]]
-    if findings.untested:
-        lines.append("UNTESTED_PUBLIC_UNITS:")
-        lines += [f"  {g.rel_path}:{g.lineno} {g.qualname}" for g in findings.untested[:120]]
+
+    def add(label: str, items: list, limit: int, fmt) -> None:
+        if not items:
+            return
+        lines.append(f"{label}:")
+        lines.extend(fmt(x) for x in items[:limit])
+        if len(items) > limit:
+            lines.append(f"  ...(他{len(items) - limit}件省略)")
+
+    add("TODO_COMMENTS", findings.todos, 80, lambda t: f"  {t.rel_path}:{t.lineno} {t.tag}: {t.text}")
+    add("STUB_FUNCTIONS", findings.stubs, 80, lambda s: f"  {s.rel_path}:{s.lineno} {s.qualname}")
+    add("UNTESTED_PUBLIC_UNITS", findings.untested, 120, lambda g: f"  {g.rel_path}:{g.lineno} {g.qualname}")
     if not findings.has_tests:
         lines.append("NOTE: このプロジェクトにはテストファイルが存在しない")
     return "\n".join(lines)
@@ -84,6 +87,12 @@ def build_digest_text(files: ProjectFiles, digests: list[FileDigest], findings: 
     """
     header = f"PROJECT: {files.root.name}\n"
     findings_text = _findings_block(findings)
+
+    # findings first: cap them so the files budget can never go negative
+    # (a negative slice would trim from the END and defeat truncation entirely)
+    max_findings = MAX_DIGEST_CHARS - len(header) - 2000
+    if len(findings_text) > max_findings:
+        findings_text = findings_text[:max_findings] + "\n...(検出結果省略)"
     budget = MAX_DIGEST_CHARS - len(header) - len(findings_text) - 20
 
     files_text = _files_block(digests, detailed=True)
@@ -199,7 +208,7 @@ def detect_repo_slug(root: Path) -> str:
             ["git", "-C", str(root), "remote", "get-url", "origin"],
             capture_output=True, text=True, timeout=10,
         ).stdout.strip()
-    except OSError:
+    except (OSError, subprocess.SubprocessError):  # TimeoutExpired is not an OSError
         return ""
     m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$", url)
     return m.group(1) if m else ""
@@ -250,8 +259,12 @@ def main(argv: list[str] | None = None) -> int:
     models_used: list[str] = []
     if args.skip_llm:
         print("[3/4] LLM解析をスキップ (--skip-llm)")
+        if args.deep > 0 or args.hybrid:
+            print("  ⚠️ --deep / --hybrid はLLM解析が無効のため実行されません")
     elif not llm_client.check_server():
         print("[3/4] ⚠️ Ollamaに接続できません (http://127.0.0.1:11434)。機械解析のみで続行します。")
+        if args.deep > 0:
+            print("  ⚠️ --deep はLLM解析が無効のため実行されません")
     else:
         print(f"[3/4] ローカルLLM解析 (モデル: {args.model}、最大3回呼び出し)...")
         digest_text = build_digest_text(files, digests, findings)
