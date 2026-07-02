@@ -48,7 +48,16 @@ python main.py <path> --skip-llm           # 機械解析のみ（数秒で完�
 python main.py <path> --max-files 50       # 解析ファイル数上限
 python main.py <path> --deep 3             # 行数上位3ファイルを全文LLM解析（+約2〜5分/ファイル）
 python main.py <path> --issues             # GitHub Issueドラフトを生成（登録はしない）
+python main.py <path> --obsidian           # レポートをObsidian Vaultにも保存
+python main.py <path> --hybrid             # 提案・deep解析だけClaude APIで高精度に（下記）
 ```
+
+### ハイブリッドモード（--hybrid）
+
+高度な判断が要るフェーズ（バグ候補・提案・`--deep` 全文解析）だけを Claude API（`claude-opus-4-8`・structured outputs）に投げ、機械的な解析と概要・優先度付けはローカルLLMのまま実行します。
+
+- 要 `pip install anthropic` と `ANTHROPIC_API_KEY` 環境変数
+- API呼び出しに失敗した場合（キー未設定・レート制限・接続エラー等）は**自動でローカルLLMにフォールバック**するので、付けても壊れません
 
 レポートは `reports/<プロジェクト名>_<日時>.md` に保存されます。対象プロジェクトには一切書き込みません（読み取り専用）。
 
@@ -96,5 +105,5 @@ streamlit run viewer.py   # 要: pip install streamlit
 - ~~`--deep` 全文読み込み解析~~ ✅ v3
 - ~~GitHub Issueドラフト / コミットメッセージ生成~~ ✅ v3
 - ~~Streamlitビューア・履歴比較~~ ✅ v3
-- Obsidian Vault への出力オプション
-- Claude API ハイブリッド（高精度モード）
+- ~~Obsidian Vault への出力オプション~~ ✅ v4（`--obsidian`）
+- ~~Claude API ハイブリッド（高精度モード）~~ ✅ v4（`--hybrid`）

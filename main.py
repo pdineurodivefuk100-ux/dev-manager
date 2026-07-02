@@ -25,6 +25,7 @@ from schemas import DEEP_SCHEMA, OVERVIEW_SCHEMA, PRIORITY_SCHEMA, SUGGESTION_SC
 TOOL_DIR = Path(__file__).resolve().parent
 MAX_DIGEST_CHARS = 16000  # keep the prompt within the model context (num_ctx=16384)
 DEEP_FILE_CHARS = 8000  # per-file budget for --deep full-text analysis
+OBSIDIAN_DIR = Path(r"C:\Users\youto\Documents\ClaudeCode\my-valult") / "dev-manager"
 
 LANG_LABEL = {"python": "Python", "kotlin": "Kotlin"}
 
@@ -94,7 +95,18 @@ def build_digest_text(files: ProjectFiles, digests: list[FileDigest], findings: 
     return f"{header}\n{files_text}\n\n{findings_text}"
 
 
-def run_llm_phase(digest_text: str, findings: Findings, model: str, language: str, log=print):
+def smart_chat(system_prompt: str, user: str, schema: dict, model: str, hybrid: bool, log=print):
+    """--hybrid時はClaude APIを優先し、失敗したらローカルLLMへフォールバックする。"""
+    if hybrid:
+        try:
+            import claude_client
+            return claude_client.chat_json(system_prompt, user, schema, log=log)
+        except Exception as e:
+            log(f"    -> Claude API失敗、ローカルLLMへフォールバック: {e}")
+    return llm_client.chat_json(system_prompt, user, schema, model=model, log=log)
+
+
+def run_llm_phase(digest_text: str, findings: Findings, model: str, language: str, hybrid: bool = False, log=print):
     """Three structured LLM calls: overview, prioritisation, suggestions."""
     system_prompt = SYSTEM_PROMPT_TMPL.format(lang=LANG_LABEL.get(language, language))
     models_used: list[str] = []
@@ -132,12 +144,12 @@ def run_llm_phase(digest_text: str, findings: Findings, model: str, language: st
 
     log("  [3/3] バグ候補・品質・次機能の提案中...")
     try:
-        suggestions, used = llm_client.chat_json(
+        suggestions, used = smart_chat(
             system_prompt,
             "次のダイジェストから、(1)バグの可能性がある箇所の候補 最大5件、"
             "(2)コード品質の所見 最大5件、(3)次に実装すると良い機能の候補 最大3件 を挙げてください。"
             "構造情報しか見えていないことを踏まえ、断定は避けてください。\n\n" + digest_text,
-            SUGGESTION_SCHEMA, model=model, log=log,
+            SUGGESTION_SCHEMA, model=model, hybrid=hybrid, log=log,
         )
         models_used.append(used)
     except llm_client.LlmError as e:
@@ -146,7 +158,7 @@ def run_llm_phase(digest_text: str, findings: Findings, model: str, language: st
     return overview, priorities, suggestions, models_used
 
 
-def run_deep_phase(files: ProjectFiles, digests: list[FileDigest], model: str, language: str, count: int, log=print):
+def run_deep_phase(files: ProjectFiles, digests: list[FileDigest], model: str, language: str, count: int, hybrid: bool = False, log=print):
     """Full-text LLM analysis of the largest non-test source files, one call each."""
     system_prompt = SYSTEM_PROMPT_TMPL.format(lang=LANG_LABEL.get(language, language))
     test_rel = {str(p.relative_to(files.root)).replace("\\", "/") for p in files.test_files}
@@ -165,11 +177,11 @@ def run_deep_phase(files: ProjectFiles, digests: list[FileDigest], model: str, l
             source = source[:DEEP_FILE_CHARS] + "\n...(以下省略)"
         note = "このファイルは長いため途中までしか見えていません。見えない部分を欠陥として指摘しないでください。" if truncated else ""
         try:
-            res, used = llm_client.chat_json(
+            res, used = smart_chat(
                 system_prompt,
                 "次のソースファイルを読んで、要約と所見（バグの可能性・品質・改善点）を出してください。"
                 f"linenoは該当行番号を入れてください。{note}\n\nFILE: {d.rel_path}\n```\n{source}\n```",
-                DEEP_SCHEMA, model=model, log=log,
+                DEEP_SCHEMA, model=model, hybrid=hybrid, log=log,
             )
             results.append((d.rel_path, res))
             models_used.append(used)
@@ -205,6 +217,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-files", type=int, default=200, help="解析するソースファイル数の上限")
     parser.add_argument("--deep", type=int, default=0, metavar="N", help="行数上位N個の非テストファイルを全文LLM解析（1ファイル約2〜5分追加）")
     parser.add_argument("--issues", action="store_true", help="優先度付け結果からGitHub Issueドラフトを生成（作成はしない）")
+    parser.add_argument("--hybrid", action="store_true", help="提案・deep解析だけClaude API(claude-opus-4-8)を使う。要ANTHROPIC_API_KEY。失敗時はローカルへ自動フォールバック")
+    parser.add_argument("--obsidian", action="store_true", help=f"レポートをObsidian Vault ({OBSIDIAN_DIR}) にも保存")
     args = parser.parse_args(argv)
 
     root = Path(args.project)
@@ -241,10 +255,10 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"[3/4] ローカルLLM解析 (モデル: {args.model}、最大3回呼び出し)...")
         digest_text = build_digest_text(files, digests, findings)
-        overview, priorities, suggestions, models_used = run_llm_phase(digest_text, findings, args.model, files.language)
+        overview, priorities, suggestions, models_used = run_llm_phase(digest_text, findings, args.model, files.language, hybrid=args.hybrid)
         if args.deep > 0:
             print(f"[3/4+] 詳細解析 (--deep {args.deep})...")
-            deep_results, deep_models = run_deep_phase(files, digests, args.model, files.language, args.deep)
+            deep_results, deep_models = run_deep_phase(files, digests, args.model, files.language, args.deep, hybrid=args.hybrid)
             models_used += deep_models
 
     print("[4/4] レポート生成...")
@@ -252,6 +266,20 @@ def main(argv: list[str] | None = None) -> int:
     out_path = save_report(text, files, TOOL_DIR / "reports", args.out)
     save_stats(files, digests, findings, models_used, out_path)
     print(f"レポート: {out_path}")
+
+    if args.obsidian:
+        from datetime import datetime
+        frontmatter = (
+            "---\n"
+            f"tags: [dev-manager, レポート]\n"
+            f"project: {files.root.name}\n"
+            f"date: {datetime.now().strftime('%Y-%m-%d %H:%M')}\n"
+            "---\n\n"
+        )
+        obsidian_path = OBSIDIAN_DIR / out_path.name
+        obsidian_path.parent.mkdir(parents=True, exist_ok=True)
+        obsidian_path.write_text(frontmatter + text, encoding="utf-8")
+        print(f"Obsidian: {obsidian_path}")
 
     if args.issues:
         drafts = build_issue_drafts(files.root.name, priorities, suggestions, detect_repo_slug(files.root))
