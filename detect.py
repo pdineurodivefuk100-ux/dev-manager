@@ -12,7 +12,7 @@ from pathlib import Path
 from digest import FileDigest
 from scanner import ProjectFiles
 
-TODO_RE = re.compile(r"#\s*(TODO|FIXME|HACK|XXX)\b[:\s]*(.*)", re.IGNORECASE)
+TODO_RE = re.compile(r"(?:#|//)\s*(TODO|FIXME|HACK|XXX)\b[:\s]*(.*)", re.IGNORECASE)
 
 
 @dataclass
@@ -48,7 +48,7 @@ class Findings:
 
 def find_todos(files: ProjectFiles) -> list[TodoItem]:
     items: list[TodoItem] = []
-    for path in files.py_files:
+    for path in files.code_files:
         rel = str(path.relative_to(files.root)).replace("\\", "/")
         text = path.read_text(encoding="utf-8", errors="replace")
         for i, line in enumerate(text.splitlines(), start=1):
@@ -77,10 +77,10 @@ def _public_units(digests: list[FileDigest], test_rel_paths: set[str]):
         if d.rel_path in test_rel_paths:
             continue
         for fn in d.functions:
-            if not fn.name.startswith("_"):
+            if not fn.is_private:
                 yield d.rel_path, fn.name, fn.lineno
         for cls in d.classes:
-            if not cls.name.startswith("_"):
+            if not cls.is_private:
                 yield d.rel_path, cls.name, cls.lineno
 
 

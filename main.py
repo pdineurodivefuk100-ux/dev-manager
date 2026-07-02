@@ -1,4 +1,4 @@
-"""dev-manager: local-LLM powered project analysis reporter.
+﻿"""dev-manager: local-LLM powered project analysis reporter.
 
 Usage:
     python main.py <project_path> [--model MODEL] [--out FILE] [--skip-llm] [--max-files N]
@@ -17,6 +17,7 @@ from pathlib import Path
 import llm_client
 from detect import Findings, run_detectors
 from digest import FileDigest, digest_project
+from kotlin_digest import digest_kotlin_project
 from report import build_report, save_report
 from scanner import ProjectFiles, scan
 from schemas import OVERVIEW_SCHEMA, PRIORITY_SCHEMA, SUGGESTION_SCHEMA
@@ -24,19 +25,24 @@ from schemas import OVERVIEW_SCHEMA, PRIORITY_SCHEMA, SUGGESTION_SCHEMA
 TOOL_DIR = Path(__file__).resolve().parent
 MAX_DIGEST_CHARS = 16000  # keep the prompt within the model context (num_ctx=8192)
 
-SYSTEM_PROMPT = (
+LANG_LABEL = {"python": "Python", "kotlin": "Kotlin"}
+
+SYSTEM_PROMPT_TMPL = (
     "あなたは経験豊富なソフトウェア開発マネージャーです。"
-    "Pythonプロジェクトの機械解析ダイジェストを読み、日本語で簡潔かつ具体的に答えてください。"
+    "{lang}プロジェクトの機械解析ダイジェストを読み、日本語で簡潔かつ具体的に答えてください。"
     "推測で断定せず、根拠が薄いものは控えめな表現にしてください。"
 )
 
 
-def build_digest_text(files: ProjectFiles, digests: list[FileDigest], findings: Findings) -> str:
-    """Compact, LLM-friendly plain-text digest of the whole project."""
-    lines: list[str] = [f"PROJECT: {files.root.name}", ""]
+def _files_block(digests: list[FileDigest], detailed: bool) -> str:
+    lines: list[str] = []
     for d in digests:
         doc = f' doc:"{d.module_doc}"' if d.module_doc else ""
         err = f" PARSE_ERROR:{d.parse_error}" if d.parse_error else ""
+        n_units = len(d.functions) + sum(len(c.methods) for c in d.classes)
+        if not detailed:
+            lines.append(f"FILE {d.rel_path} ({d.total_lines} lines, {n_units} funcs){doc}{err}")
+            continue
         lines.append(f"FILE {d.rel_path} ({d.total_lines} lines){doc}{err}")
         if d.imports:
             lines.append(f"  imports: {', '.join(sorted(set(d.imports))[:15])}")
@@ -48,34 +54,55 @@ def build_digest_text(files: ProjectFiles, digests: list[FileDigest], findings: 
             for m in cls.methods:
                 stub = " [STUB]" if m.is_stub else ""
                 lines.append(f"    def {m.name}({', '.join(m.args)}) L{m.lineno}{stub}")
-    lines.append("")
+    return "\n".join(lines)
+
+
+def _findings_block(findings: Findings) -> str:
+    lines: list[str] = []
     if findings.todos:
         lines.append("TODO_COMMENTS:")
-        lines += [f"  {t.rel_path}:{t.lineno} {t.tag}: {t.text}" for t in findings.todos]
+        lines += [f"  {t.rel_path}:{t.lineno} {t.tag}: {t.text}" for t in findings.todos[:80]]
     if findings.stubs:
         lines.append("STUB_FUNCTIONS:")
-        lines += [f"  {s.rel_path}:{s.lineno} {s.qualname}" for s in findings.stubs]
+        lines += [f"  {s.rel_path}:{s.lineno} {s.qualname}" for s in findings.stubs[:80]]
     if findings.untested:
         lines.append("UNTESTED_PUBLIC_UNITS:")
-        lines += [f"  {g.rel_path}:{g.lineno} {g.qualname}" for g in findings.untested]
+        lines += [f"  {g.rel_path}:{g.lineno} {g.qualname}" for g in findings.untested[:120]]
     if not findings.has_tests:
         lines.append("NOTE: このプロジェクトにはテストファイルが存在しない")
-
-    text = "\n".join(lines)
-    if len(text) > MAX_DIGEST_CHARS:
-        text = text[:MAX_DIGEST_CHARS] + "\n...(以下省略)"
-    return text
+    return "\n".join(lines)
 
 
-def run_llm_phase(digest_text: str, findings: Findings, model: str, log=print):
+def build_digest_text(files: ProjectFiles, digests: list[FileDigest], findings: Findings) -> str:
+    """Compact, LLM-friendly plain-text digest of the whole project.
+
+    Findings must survive truncation, so the file structure block is the part
+    that degrades (detailed -> per-file one-liners -> hard cut) when the
+    project is too large for the context budget.
+    """
+    header = f"PROJECT: {files.root.name}\n"
+    findings_text = _findings_block(findings)
+    budget = MAX_DIGEST_CHARS - len(header) - len(findings_text) - 20
+
+    files_text = _files_block(digests, detailed=True)
+    if len(files_text) > budget:
+        files_text = _files_block(digests, detailed=False)
+    if len(files_text) > budget:
+        files_text = files_text[:budget] + "\n...(ファイル一覧省略)"
+
+    return f"{header}\n{files_text}\n\n{findings_text}"
+
+
+def run_llm_phase(digest_text: str, findings: Findings, model: str, language: str, log=print):
     """Three structured LLM calls: overview, prioritisation, suggestions."""
+    system_prompt = SYSTEM_PROMPT_TMPL.format(lang=LANG_LABEL.get(language, language))
     models_used: list[str] = []
     overview = priorities = suggestions = None
 
     log("  [1/3] プロジェクト概要を生成中...")
     try:
         overview, used = llm_client.chat_json(
-            SYSTEM_PROMPT,
+            system_prompt,
             f"次のプロジェクトダイジェストを読んで、概要を答えてください。\n\n{digest_text}",
             OVERVIEW_SCHEMA, model=model, log=log,
         )
@@ -88,7 +115,7 @@ def run_llm_phase(digest_text: str, findings: Findings, model: str, log=print):
         log("  [2/3] 未完成項目の優先度付け中...")
         try:
             priorities, used = llm_client.chat_json(
-                SYSTEM_PROMPT,
+                system_prompt,
                 "ダイジェスト内の TODO_COMMENTS / STUB_FUNCTIONS / UNTESTED_PUBLIC_UNITS から"
                 "重要なものを最大10件選び、優先度(high/medium/low)を付けてください。"
                 "titleには「関数名＋やるべきこと」を表す短い日本語を書いてください"
@@ -105,7 +132,7 @@ def run_llm_phase(digest_text: str, findings: Findings, model: str, log=print):
     log("  [3/3] バグ候補・品質・次機能の提案中...")
     try:
         suggestions, used = llm_client.chat_json(
-            SYSTEM_PROMPT,
+            system_prompt,
             "次のダイジェストから、(1)バグの可能性がある箇所の候補 最大5件、"
             "(2)コード品質の所見 最大5件、(3)次に実装すると良い機能の候補 最大3件 を挙げてください。"
             "構造情報しか見えていないことを踏まえ、断定は避けてください。\n\n" + digest_text,
@@ -122,12 +149,12 @@ def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(description="ローカルLLMでPythonプロジェクトを解析しMarkdownレポートを生成する")
+    parser = argparse.ArgumentParser(description="ローカルLLMでPython/Kotlinプロジェクトを解析しMarkdownレポートを生成する")
     parser.add_argument("project", help="解析対象プロジェクトのパス")
     parser.add_argument("--model", default=llm_client.MODEL, help=f"Ollamaモデル名 (既定: {llm_client.MODEL})")
     parser.add_argument("--out", type=Path, default=None, help="レポート出力先 (既定: reports/<名前>_<日時>.md)")
     parser.add_argument("--skip-llm", action="store_true", help="LLMを使わず機械解析のみ")
-    parser.add_argument("--max-files", type=int, default=200, help="解析する.pyファイルの上限")
+    parser.add_argument("--max-files", type=int, default=200, help="解析するソースファイル数の上限")
     args = parser.parse_args(argv)
 
     root = Path(args.project)
@@ -140,13 +167,17 @@ def main(argv: list[str] | None = None) -> int:
 
     print("[1/4] ファイル走査...")
     files = scan(root, max_files=args.max_files)
-    print(f"  Pythonファイル {len(files.py_files)}件（テスト {len(files.test_files)}件）")
-    if not files.py_files:
-        print("エラー: Pythonファイルが見つかりません。", file=sys.stderr)
+    lang = LANG_LABEL.get(files.language, files.language)
+    print(f"  言語: {lang} / ソースファイル {len(files.code_files)}件（テスト {len(files.test_files)}件）")
+    if not files.code_files:
+        print("エラー: Python/Kotlinファイルが見つかりません。", file=sys.stderr)
         return 1
 
-    print("[2/4] AST解析と機械検出...")
-    digests = digest_project(files.py_files, files.root)
+    print("[2/4] 構造解析と機械検出...")
+    if files.language == "kotlin":
+        digests = digest_kotlin_project(files.code_files, files.root)
+    else:
+        digests = digest_project(files.code_files, files.root)
     findings = run_detectors(digests, files)
     print(f"  TODO {len(findings.todos)}件 / スタブ {len(findings.stubs)}件 / テスト未対応 {len(findings.untested)}件")
 
@@ -159,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"[3/4] ローカルLLM解析 (モデル: {args.model}、最大3回呼び出し)...")
         digest_text = build_digest_text(files, digests, findings)
-        overview, priorities, suggestions, models_used = run_llm_phase(digest_text, findings, args.model)
+        overview, priorities, suggestions, models_used = run_llm_phase(digest_text, findings, args.model, files.language)
 
     print("[4/4] レポート生成...")
     text = build_report(files, digests, findings, overview, priorities, suggestions, models_used)

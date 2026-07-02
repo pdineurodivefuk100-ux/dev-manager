@@ -1,6 +1,6 @@
 # 🩺 dev-manager
 
-ローカルLLM（Ollama）でPythonプロジェクトを解析し、開発マネージャー視点のMarkdownレポートを生成するCLIツール。
+ローカルLLM（Ollama）で **Python / Kotlin** プロジェクトを解析し、開発マネージャー視点のMarkdownレポートを生成するCLIツール。
 
 **クラウドAPI不要・無料・無制限。** コードは外部に送信されません。
 
@@ -55,16 +55,23 @@ python main.py <path> --max-files 50       # 解析ファイル数上限
 | ファイル | 役割 |
 |---|---|
 | `main.py` | CLIエントリ・パイプライン統括 |
-| `scanner.py` | ファイル走査（venv/build等を除外） |
-| `digest.py` | AST構造解析（関数・クラス・docstring・スタブ） |
+| `scanner.py` | ファイル走査・言語判定（venv/build/.gradle等を除外） |
+| `digest.py` | Python AST構造解析（関数・クラス・docstring・スタブ） |
+| `kotlin_digest.py` | Kotlin構造解析（正規表現ベース・`TODO()`スタブ検出） |
 | `detect.py` | 機械検出（TODO・スタブ・テスト対応表） |
 | `llm_client.py` | Ollama呼び出し（JSON Schema・フォールバック付き） |
 | `schemas.py` | 構造化出力のJSON Schema定義 |
 | `report.py` | Markdownレポート組み立て |
 
+## 対応言語
+
+- **Python**: `ast` による厳密な構造解析
+- **Kotlin/Android**: 正規表現ベースの近似解析（`fun`/`class`/`object`/`interface`、`private` 除外、`TODO()` スタブ検出、`test`/`androidTest` 対応付け）
+
+言語はファイル数の多い方が自動選択されます。
+
 ## ロードマップ（v2候補）
 
-- Kotlin/Android対応（言語判定層は実装済み）
 - `--deep`: 重要ファイルの全文読み込み解析
 - Streamlitレポートビューア・履歴比較
 - GitHub Issue / コミットメッセージ生成

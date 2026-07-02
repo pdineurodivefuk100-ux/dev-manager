@@ -19,6 +19,7 @@ class FunctionInfo:
     has_docstring: bool
     body_lines: int
     is_stub: bool  # body is only pass / ... / raise NotImplementedError
+    is_private: bool = False
 
 
 @dataclass
@@ -27,6 +28,7 @@ class ClassInfo:
     lineno: int
     has_docstring: bool
     methods: list[FunctionInfo] = field(default_factory=list)
+    is_private: bool = False
 
 
 @dataclass
@@ -72,6 +74,7 @@ def _function_info(node: ast.FunctionDef | ast.AsyncFunctionDef, source_lines: i
         has_docstring=ast.get_docstring(node) is not None,
         body_lines=end - node.lineno + 1,
         is_stub=_is_stub_body(node.body),
+        is_private=node.name.startswith("_"),
     )
 
 
@@ -104,6 +107,7 @@ def digest_file(path: Path, root: Path) -> FileDigest:
                 name=node.name,
                 lineno=node.lineno,
                 has_docstring=ast.get_docstring(node) is not None,
+                is_private=node.name.startswith("_"),
             )
             for sub in node.body:
                 if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):

@@ -116,7 +116,7 @@ def build_report(
         f"- 対象: `{files.root}`",
         f"- 実行日時: {now.strftime('%Y-%m-%d %H:%M')}",
         f"- 使用モデル: {', '.join(sorted(set(models_used))) if models_used else 'なし（--skip-llm）'}",
-        f"- Pythonファイル: {len(files.py_files)}件（うちテスト {len(files.test_files)}件）/ 合計 {total_lines:,} 行",
+        f"- 言語: {files.language} / ソースファイル: {len(files.code_files)}件（うちテスト {len(files.test_files)}件）/ 合計 {total_lines:,} 行",
         f"- README: {'あり' if files.has_readme else '⚠️ なし'}",
     ]
     if files.skipped:
