@@ -15,8 +15,8 @@ import urllib.request
 OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
 MODEL = "qwen3.6:35b-a3b"
 FALLBACK_MODEL = "gemma4:12b"
-TIMEOUT_SEC = 600
-NUM_CTX = 8192
+TIMEOUT_SEC = 900
+NUM_CTX = 16384  # Kotlin projects produce ~16k-char digests; 8192 truncated the prompt and caused empty responses
 
 THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 
@@ -51,7 +51,8 @@ def _chat_once(model: str, system: str, user: str, schema: dict) -> dict:
     content = data.get("message", {}).get("content", "")
     content = THINK_RE.sub("", content).strip()
     if not content:
-        raise LlmError(f"{model}: empty response")
+        diag = f"done_reason={data.get('done_reason')} prompt_tokens={data.get('prompt_eval_count')} out_tokens={data.get('eval_count')}"
+        raise LlmError(f"{model}: empty response ({diag})")
     try:
         return json.loads(content)
     except json.JSONDecodeError as e:
